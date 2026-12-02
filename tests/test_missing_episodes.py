@@ -5,7 +5,7 @@ import unittest
 from unittest import mock
 
 from usher.clients import ApiError
-from usher.missing import MissingSearcher
+from usher.missing import MissingSearcher, list_missing
 
 NOW = 1_800_000_000.0
 HOUR = 3600
@@ -83,6 +83,72 @@ class MissingSearchTests(unittest.TestCase):
         self.sonarr.send.side_effect = None
         self.run_pass([episode(10, 5)])
         self.assertEqual(len(self.searches()), 2)
+
+
+def pages_of(records, with_total=True):
+    """A Sonarr that serves `records` 100 at a time, as its missing-episode list does."""
+
+    def get(path, page, pageSize, **params):
+        data = {"records": records[(page - 1) * pageSize : page * pageSize]}
+        if with_total:
+            data["totalRecords"] = len(records)
+        return data
+
+    sonarr = mock.Mock()
+    sonarr.get.side_effect = get
+    return sonarr
+
+
+class MissingListTests(unittest.TestCase):
+    def test_reads_every_page_so_the_oldest_episode_is_listed(self):
+        records = [episode(i, 5 + i) for i in range(1, 251)]  # newest first, as Sonarr sorts them
+        sonarr = pages_of(records)
+        self.assertEqual(list_missing(sonarr), records)
+        self.assertEqual(sonarr.get.call_count, 3)
+
+    def test_oldest_episode_beyond_the_first_hundred_is_searched_for(self):
+        records = [episode(i, 5 + i, series=i) for i in range(1, 121)]
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        searcher = MissingSearcher(mock.Mock(), tmp.name, clock=lambda: NOW)
+        searcher.tick({"missing_tv": list_missing(pages_of(records)), "queue_tv": []}, force=True)
+        ids = [i for c in searcher.sonarr.send.call_args_list for i in c.args[2]["episodeIds"]]
+        self.assertIn(1, ids)
+
+    def test_stops_after_a_short_page_without_a_total(self):
+        records = [episode(i, 5) for i in range(1, 131)]
+        sonarr = pages_of(records, with_total=False)
+        self.assertEqual(list_missing(sonarr), records)
+        self.assertEqual(sonarr.get.call_count, 2)
+
+    def test_stops_at_the_total_when_the_last_page_is_full(self):
+        records = [episode(i, 5) for i in range(1, 201)]
+        sonarr = pages_of(records)
+        self.assertEqual(len(list_missing(sonarr)), 200)
+        self.assertEqual(sonarr.get.call_count, 2)
+
+    def test_a_server_that_ignores_the_page_number_does_not_loop_for_ever(self):
+        sonarr = mock.Mock()
+        sonarr.get.return_value = {"records": [episode(i, 5) for i in range(100)]}
+        list_missing(sonarr)
+        self.assertLessEqual(sonarr.get.call_count, 50)
+
+
+class PollerReadsEveryMissingEpisode(unittest.TestCase):
+    def test_the_poller_keeps_episodes_beyond_the_first_page(self):
+        from tests.test_title_sync import Rig
+
+        rig = Rig(self)
+        records = [episode(i, 5 + i) for i in range(1, 151)]
+        real_get = rig.sonarr.get
+        served = pages_of(records)
+
+        def get(path, **params):
+            return served.get(path, **params) if path == "wanted/missing" else real_get(path, **params)
+
+        with mock.patch.object(rig.sonarr, "get", side_effect=get):
+            rig.state._poll_slow()
+        self.assertEqual(len(rig.state._raw["missing_tv"]), 150)
 
 
 if __name__ == "__main__":

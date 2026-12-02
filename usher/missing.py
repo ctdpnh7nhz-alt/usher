@@ -21,6 +21,24 @@ log = logging.getLogger("usher.missing")
 
 CHECK_EVERY = 60  # seconds between passes
 KEEP_FOR = 30 * 86400  # forget an episode this long after Sonarr stopped listing it
+PAGE = 100  # episodes per request
+MAX_PAGES = 50  # stops a list that never ends (a server ignoring the page number) from looping for ever
+
+
+def list_missing(sonarr):
+    """Every aired, monitored episode Sonarr lists as missing, newest first, read page by page.
+
+    One page would hide the older episodes of a long backlog, and those would never be searched for.
+    """
+    found = []
+    for page in range(1, MAX_PAGES + 1):
+        data = sonarr.get("wanted/missing", page=page, pageSize=PAGE, sortKey="airDateUtc", sortDirection="descending", includeSeries="true", monitored="true")
+        records = data["records"]
+        found.extend(records)
+        total = data.get("totalRecords")
+        if len(records) < PAGE or (isinstance(total, int) and len(found) >= total):
+            break
+    return found
 
 
 def _aired(rec):

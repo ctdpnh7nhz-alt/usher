@@ -4,6 +4,9 @@ All notable changes to Usher, newest first. The format follows [Keep a Changelog
 
 ## [Unreleased]
 
+### Fixed
+- When more than 100 aired episodes were missing, the older ones were never searched for. Usher now looks at all of them.
+
 ## [1.4.12]
 
 ### Changed

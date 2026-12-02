@@ -7,7 +7,7 @@ import time
 from ..actions import season_of
 from ..clients import ApiError
 from ..kept import Kept
-from ..missing import MissingSearcher
+from ..missing import MissingSearcher, list_missing
 from .helpers import couldnt_find_after, recycle_policy, recycle_usage, research_every, sites_not_responding
 
 log = logging.getLogger("usher.state")
@@ -38,13 +38,7 @@ class Polling:
         r = self._raw
         q = dict(pageSize=200, includeUnknownSeriesItems="false")
         r["queue_tv"] = self._try("sonarr", lambda: self.sonarr.get("queue", includeSeries="true", includeEpisode="true", **q)["records"], r["queue_tv"])
-        r["missing_tv"] = self._try(
-            "sonarr",
-            lambda: self.sonarr.get(
-                "wanted/missing", page=1, pageSize=100, sortKey="airDateUtc", sortDirection="descending", includeSeries="true", monitored="true"
-            )["records"],
-            r["missing_tv"],
-        )
+        r["missing_tv"] = self._try("sonarr", lambda: list_missing(self.sonarr), r["missing_tv"])
         r["queue_movies"] = self._try("radarr", lambda: self.radarr.get("queue", includeMovie="true", pageSize=200)["records"], r["queue_movies"])
         r["movies"] = self._try("radarr", lambda: self.radarr.get("movie"), r["movies"])
         r["series"] = self._try("sonarr", lambda: self.sonarr.get("series"), r["series"])
