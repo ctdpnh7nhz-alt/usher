@@ -1,4 +1,4 @@
-"""Auto-merge reads the subject and message it is about to give a squash commit against the privacy patterns,
+"""The merge job reads the subject and message it is about to give a squash commit against the privacy patterns,
 because a pull request's text can be edited after Tests passed. A match leaves the pull request open and names
 only the part that matched, never the text."""
 
@@ -12,7 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "tools" / "identifying_details.py"
-WORKFLOW = (ROOT / ".github" / "workflows" / "auto-merge.yml").read_text(encoding="utf-8")
+WORKFLOW = (ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8").split("\n  merge:\n", 1)[1].split("\n  release:", 1)[0]
 DETAIL = "Example-Hamlet"  # made up: stands in for a detail the patterns name
 PATTERN = "example-hamlet"
 
@@ -25,22 +25,14 @@ with open(os.environ["GH_LOG"], "a", encoding="utf-8") as log:
     for index, arg in enumerate(args):
         if arg == "-F" and args[index + 1].startswith("body=@"):
             log.write("BODY " + open(args[index + 1][6:], encoding="utf-8").read() + "\\n")
-if args[:2] == ["pr", "list"]:
-    print("7\\tabc\\tfalse\\tfalse")
-elif args[0] == "api":
+if args[0] == "api":
     url = next(a for a in args if a.startswith("repos/"))
     if "contents/tools/identifying_details.py" in url and os.environ.get("FAKE_FETCH_EMPTY"):
         pass
     elif "contents/tools/identifying_details.py?ref=main" in url:
         print(open({str(SCRIPT)!r}, encoding="utf-8").read())
-    elif url.endswith("/pulls/7") and "--jq" in args:
-        print("merge1")
     elif url.endswith("/pulls/7"):
         print(open(os.environ["FAKE_PR"], encoding="utf-8").read())
-    elif "/commits" in url and "--paginate" in args:
-        print("a commit message")
-    elif "/git/commits/" in url:
-        print("tree1")
 """
 
 # Records what the check script is started with, then runs the real interpreter.
@@ -51,7 +43,7 @@ exec "$REAL_PYTHON" "$@"
 
 
 def _script():
-    step = WORKFLOW.split("        run: |\n", 1)[1].split("\n  promote:", 1)[0]
+    step = WORKFLOW.split("        run: |\n", 1)[1]
     return "\n".join(line[10:] for line in step.splitlines()) + "\n"
 
 
@@ -134,16 +126,18 @@ class HeadMessageTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("jq") and shutil.which("grep"), "needs jq and grep")
 class MergeStepTests(unittest.TestCase):
-    """The Auto-merge step itself, run as the runner runs it, with a fake gh."""
+    """The merge job's step itself, run as the runner runs it, with a fake gh."""
 
-    def run_step(self, title, body, patterns=PATTERN, author="someone", tested_by=None, fetch_empty=False):
+    def run_step(self, title, body, patterns=PATTERN, fetch_empty=False):
         with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryDirectory() as tools:
             gh = Path(tools) / "gh"
             gh.write_text(FAKE_GH.replace("#!/usr/bin/env python3", f"#!{sys.executable}", 1), encoding="utf-8")
             gh.chmod(0o755)
             (Path(tools) / "python3").write_text(FAKE_PYTHON, encoding="utf-8")
             (Path(tools) / "python3").chmod(0o755)
-            (Path(folder) / "fake-pr.json").write_text(json.dumps({"title": title, "body": body, "user": {"login": author}}), encoding="utf-8")
+            (Path(folder) / "fake-pr.json").write_text(
+                json.dumps({"title": title, "body": body, "state": "open", "draft": False, "head": {"sha": "abc"}, "labels": []}), encoding="utf-8"
+            )
             log = Path(folder) / "gh.log"
             result = subprocess.run(
                 ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", _script()],
@@ -156,8 +150,8 @@ class MergeStepTests(unittest.TestCase):
                     "GITHUB_OUTPUT": str(Path(folder) / "output"),
                     "GH_REPO": "example/repo",
                     "SHA": "abc",
+                    "NUMBER": "7",
                     "BRANCH": "issue-7-thing",
-                    "TESTED_BY": tested_by or author,
                     "REAL_PYTHON": sys.executable,
                     "SEEN": str(Path(folder) / "seen"),
                     "FAKE_FETCH_EMPTY": "1" if fetch_empty else "",
@@ -212,16 +206,6 @@ class MergeStepTests(unittest.TestCase):
         self.assertNotIn("pr merge", result.log)
         self.assertNotIn("example-(place", result.stdout + result.stderr + result.log)
 
-    def test_dependabots_own_run_is_not_checked(self):
-        result = self.run_step(f"chore(deps): {DETAIL}", "x\n", author="dependabot[bot]")
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("pr merge 7 --squash", result.log)
-
-    def test_a_dependabot_pull_request_edited_by_a_person_is_checked(self):
-        result = self.run_step(f"chore(deps): {DETAIL}", "x\n", author="dependabot[bot]", tested_by="someone")
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertNotIn("pr merge", result.log)
-
     def test_the_check_never_sees_the_token_or_the_secret(self):
         result = self.run_step("feat(app): add a thing", "## Summary\n\nFine.\n")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -252,7 +236,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertLess(WORKFLOW.index("check --squash"), WORKFLOW.index("gh pr merge"))
 
     def test_the_secret_is_given_to_the_one_step_not_the_job(self):
-        job_env = WORKFLOW.split("    env:\n", 1)[1].split("    outputs:", 1)[0]
+        job_env = WORKFLOW.split("    env:\n", 1)[1].split("    steps:", 1)[0]
         self.assertNotIn("PRIVACY_PATTERNS", job_env)
 
     def test_the_script_comes_from_main_not_from_the_pull_request(self):
@@ -260,6 +244,11 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("contents/tools/identifying_details.py?ref=main", WORKFLOW)
         self.assertNotIn("actions/checkout", WORKFLOW)
         self.assertNotIn("$GITHUB_WORKSPACE", WORKFLOW)
+
+    def test_a_merge_starts_tests_on_main_and_closes_what_it_fixes(self):
+        self.assertIn("gh workflow run tests.yml --ref main", WORKFLOW)
+        self.assertLess(WORKFLOW.index("gh pr merge"), WORKFLOW.index("gh workflow run tests.yml"))
+        self.assertIn("state_reason=completed", WORKFLOW)
 
 
 if __name__ == "__main__":

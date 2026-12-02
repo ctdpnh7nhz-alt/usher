@@ -1,6 +1,6 @@
 """Safe for pull requests from forks: once anyone can open one, no workflow may run a fork's code with a token
-that can write, Auto-merge never merges one, and Tests' check for identifying details (which needs a secret a
-fork's run doesn't get) waits for main, where a person's merge starts Tests before Promote."""
+that can write, the merge job never merges one, and Tests' check for identifying details (which needs a secret a
+fork's run doesn't get) waits for main, where a person's merge starts Tests before a release."""
 
 import re
 import shutil
@@ -409,39 +409,18 @@ class CommentJobTests(unittest.TestCase):
                 self.assertEqual(self.check(COMMENT_WORKFLOW.replace(old, new)), problem)
 
 
-def _open_pull_request(branch_list):
-    """Runs Auto-merge's own choice of pull request on what `gh pr list --head <branch>` returned."""
-    text = _read("auto-merge.yml")
-    m = re.search(r"gh pr list --head \"\$BRANCH\" [^\n]*--json ([\w,]+) \\\n\s*--jq '([^']+)'", text)
-    if m is None:
-        raise AssertionError("Auto-merge doesn't pick the pull request with gh pr list --head and --jq")
-    result = subprocess.run(["jq", "-r", m.group(2)], input=branch_list, capture_output=True, text=True, check=True)
-    return m.group(1).split(","), result.stdout.strip()
+class MergeForkTests(unittest.TestCase):
+    """The merge job takes only a pull request from a branch of this repository: a fork's branch can have the same name."""
 
-
-class AutoMergeForkTests(unittest.TestCase):
-    """`gh pr list --head` matches the branch name only, and a fork's branch can have the same name."""
-
-    FORK = '{"number": 7, "headRefOid": "aaa", "isDraft": false, "labels": [], "isCrossRepository": true}'
-    OURS = '{"number": 8, "headRefOid": "bbb", "isDraft": true, "labels": [], "isCrossRepository": false}'
-
-    def setUp(self):
-        if not shutil.which("jq"):
-            self.skipTest("needs jq")
-
-    def test_only_a_pull_request_from_this_repository_is_picked(self):
-        fields, picked = _open_pull_request(f"[{self.FORK}, {self.OURS}]")
-        self.assertIn("isCrossRepository", fields)
-        self.assertEqual(picked, "8\tbbb\ttrue\tfalse")
-
-    def test_a_forks_pull_request_alone_is_never_merged(self):
-        self.assertEqual(_open_pull_request(f"[{self.FORK}]")[1], "")
-        self.assertEqual(_open_pull_request("[]")[1], "")
+    def test_only_a_pull_request_from_this_repository_is_merged(self):
+        job = _read("tests.yml").split("\n  merge:\n", 1)[1].split("\n  release:", 1)[0]
+        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", job)
+        self.assertIn("github.event_name == 'pull_request'", job)
 
 
 def _privacy_step():
     text = _read("tests.yml")
-    return text.split("- name: Look for identifying details\n", 1)[1].split("\n  promote:", 1)[0]
+    return text.split("- name: Look for identifying details\n", 1)[1].split("\n  merge:", 1)[0]
 
 
 def _run_privacy_check(folder, from_fork, patterns, path_first=None):
@@ -468,7 +447,7 @@ def _run_privacy_check(folder, from_fork, patterns, path_first=None):
 
 class PrivacyCheckOnForksTests(unittest.TestCase):
     """A fork's pull request gets no secrets: the identifying-details check waits for main, where a person's
-    merge starts Tests (and Promote only after it)."""
+    merge starts Tests (and the release only after it)."""
 
     def test_the_step_knows_a_fork_from_the_event(self):
         step = _privacy_step()
@@ -570,7 +549,7 @@ class PrivacyCheckOnForksTests(unittest.TestCase):
         self.assertIn("notes.txt:2", output)
         self.assertNotIn("No identifying details found", output)
 
-    def test_dependabot_still_skips_it_and_release_still_needs_it(self):
+    def test_dependabot_still_skips_it_and_release_still_waits_for_it(self):
         self.assertIn("if: github.actor != 'dependabot[bot]'", _privacy_step())
         self.assertRegex(_read("tests.yml"), r"(?m)^    needs: \[test\]$")
 
@@ -581,7 +560,7 @@ class ForkDocsTests(unittest.TestCase):
         section = text.split("## Pull requests from forks\n", 1)
         self.assertEqual(len(section), 2, "CONTRIBUTING.md has no section on pull requests from forks")
         section = section[1].split("\n## ", 1)[0]
-        for words in ("approv", "setting", "Auto-merge never merges", "by hand", "PRIVACY_PATTERNS", "`main`", "not run"):
+        for words in ("approv", "setting", "never merges it", "by hand", "PRIVACY_PATTERNS", "`main`", "not run"):
             self.assertIn(words, section)
 
 

@@ -1,14 +1,12 @@
 """Settings → About → Changelog: every version in CHANGELOG.md, newest first, in the changelog's own words."""
 
 import json
-import re
 import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
-from usher import __version__
 from usher.changelog import changelog, parse
 from tests.test_settings_screen import run_app
 from tests.test_update_result import Request
@@ -64,21 +62,7 @@ class Parsing(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, self.assertLogs("usher.changelog", "WARNING"):
             self.assertEqual(changelog(Path(d) / "nope.md"), [])
 
-    def test_the_screen_lists_every_version_in_the_changelog(self):
-        text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-        in_file = re.findall(r"(?m)^## \[(\d+(?:\.\d+)*)\]$", text)
-        served = [v["version"] for v in changelog()]
-        self.assertEqual(served, in_file)
-        self.assertLessEqual(tuple(map(int, served[0].split("."))), tuple(map(int, __version__.split("."))), "CHANGELOG.md is ahead of the app")
-        self.assertTrue(all(v["changes"] for v in changelog()), "every version lists its changes")
-
-    def test_the_changelog_starts_at_the_first_release_with_a_summary(self):
-        versions = changelog()
-        self.assertEqual(versions[-1]["version"], "1.0.0", "nothing older than 1.0.0 is carried")
-        self.assertGreaterEqual(len(versions[-1]["changes"]), 1, "1.0.0 opens with a summary")
-
-    def test_the_image_carries_the_file_and_the_route_serves_it(self):
-        self.assertIn("COPY CHANGELOG.md", (ROOT / "Dockerfile").read_text())
+    def test_the_route_serves_the_versions(self):
         self.assertIn('"/api/changelog"', (ROOT / "usher" / "server.py").read_text())
         req = Request(None)
         req.update_get("/api/changelog")

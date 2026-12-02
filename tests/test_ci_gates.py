@@ -33,9 +33,9 @@ class PullRequestGateTests(unittest.TestCase):
     def test_dev_tools_stay_out_of_the_image(self):
         self.assertNotIn("requirements-dev", _read("Dockerfile"))
 
-    def test_no_extra_job_on_pull_requests(self):
+    def test_only_the_merge_and_release_jobs_follow_the_tests_job(self):
         jobs = re.search(r"(?m)^jobs:\n((?:[ #].*\n|\n)+)", self.tests_yml).group(1)
-        self.assertEqual(re.findall(r"(?m)^  ([\w-]+):$", jobs), ["test", "promote"])
+        self.assertEqual(re.findall(r"(?m)^  ([\w-]+):$", jobs), ["test", "merge", "release"])
 
 
 class WeeklyChecksTests(unittest.TestCase):

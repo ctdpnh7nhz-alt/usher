@@ -1,5 +1,5 @@
-"""The merge → Tests → Promote chain: a merge made by Auto-merge doesn't count as a push, so it starts Tests
-on main itself, and Tests calls Promote (a workflow_run trigger wouldn't fire for that run)."""
+"""Tests, merge and release are one workflow: a merge made with the workflow's own token doesn't count as a push,
+so the merge job starts Tests on main itself, and the release job there makes the release."""
 
 import re
 import subprocess
@@ -21,67 +21,100 @@ def _on_block(text):
     return re.search(r"^on:\n((?:[ #].*\n)+)", text, re.M).group(1)
 
 
-class AutoMergeChainTests(unittest.TestCase):
+def _job(text, name):
+    return re.search(rf"(?m)^  {name}:\n((?:    .*\n|\n)+)", text).group(1)
+
+
+class MergeAndReleaseChainTests(unittest.TestCase):
     def test_tests_can_be_started_by_hand(self):
         self.assertRegex(_on_block(_read("tests.yml")), r"(?m)^  workflow_dispatch:")
 
-    def test_promote_is_called_by_tests_on_main_after_both_checks(self):
-        """A run started by Auto-merge's token can't start Promote through workflow_run."""
-        promote = _read("promote.yml")
-        self.assertNotIn("workflow_run", _on_block(promote))
-        self.assertNotIn("github.event.workflow_run", promote)
-        self.assertRegex(_on_block(promote), r"(?m)^  workflow_call:")
-        job = re.search(r"(?m)^  promote:\n((?:    .*\n|\n)+)", _read("tests.yml"))
-        self.assertIsNotNone(job, "Tests has no promote job")
-        job = job.group(1)
-        self.assertRegex(job, r"(?m)^    uses: \./\.github/workflows/promote\.yml$")
-        needs = re.search(r"(?m)^    needs: \[(.*)\]$", job).group(1)
-        self.assertEqual({n.strip() for n in needs.split(",")}, {"test"})  # tests and privacy check: one job
+    def test_the_other_workflows_for_merging_and_releasing_are_gone(self):
+        for name in ("auto-merge.yml", "promote.yml", "release.yml"):
+            self.assertFalse((WORKFLOWS / name).exists(), name)
+        scripts = WORKFLOWS.parent / "scripts"
+        for name in ("app_token", "merge_report", "pr_gates", "prepare_release", "release_gate", "release_notes"):
+            self.assertFalse((scripts / f"{name}.py").exists(), name)
+        self.assertNotIn("stable", _read("tests.yml").replace("unstable", ""))
+
+    def test_the_merge_job_waits_for_tests_and_only_merges_this_repositorys_branches(self):
+        job = _job(_read("tests.yml"), "merge")
+        self.assertRegex(job, r"(?m)^    needs: \[test\]$")
+        cond = job.split("    if: >-\n", 1)[1].split("    runs-on", 1)[0]
+        self.assertIn("github.event_name == 'pull_request'", cond)
+        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", cond)
+        self.assertIn("!= 'dependabot[bot]'", cond)  # its token only reads
+        self.assertIn('--match-head-commit "$SHA"', job)
+        self.assertIn("SHA: ${{ github.event.pull_request.head.sha }}", job)
+        self.assertIn('index("hold")', job)
+
+    def test_the_merge_job_starts_tests_on_main(self):
+        job = _job(_read("tests.yml"), "merge")
+        self.assertIn("gh workflow run tests.yml --ref main", job)
+        self.assertRegex(job, r"(?m)^      actions: write\b")
+        # Last, after the issues are closed, so a failure there loses neither.
+        self.assertGreater(job.index("gh workflow run tests.yml --ref main"), job.index("state_reason=completed"))
+
+    def test_the_merge_job_leaves_a_change_to_the_workflows_to_a_person(self):
+        """It runs from the pull request's own copy of the workflow, which could otherwise change its own gate."""
+        job = _job(_read("tests.yml"), "merge")
+        self.assertIn("pulls/$NUMBER/files", job)
+        self.assertIn(r"^(\.github/workflows/|tools/identifying_details\.py$)", job)
+        self.assertLess(job.index("pulls/$NUMBER/files"), job.index("gh pr merge"))
+
+    def test_a_release_is_only_made_for_mains_newest_commit_and_only_once(self):
+        job = _job(_read("tests.yml"), "release")
+        self.assertIn('commits/main" --jq .sha', job)
+        self.assertIn('git tag --points-at "$GITHUB_SHA"', job)
+        for step in ("Sign in to the registry", "Set up emulation", "Build and publish", "Publish the release"):
+            found = re.search(rf"(?m)^      - name: {step}.*\n((?:        .*\n)+)", job)
+            self.assertIn("steps.version.outputs.release == 'yes'", found.group(1), step)
+
+    def test_the_release_job_runs_on_main_after_tests_with_only_its_own_permissions(self):
+        job = _job(_read("tests.yml"), "release")
+        self.assertRegex(job, r"(?m)^    needs: \[test\]$")
         cond = re.search(r"(?m)^    if: (.*)$", job).group(1)
         self.assertIn("github.ref == 'refs/heads/main'", cond)
         self.assertIn("github.event_name != 'pull_request'", cond)
-        self.assertRegex(job, r"(?m)^      contents: write$")
+        self.assertEqual(re.findall(r"(?m)^      (\w[\w-]*): (read|write)", job), [("contents", "write"), ("packages", "write")])
+        self.assertIn("group: release\n", job)
+        self.assertIn("cancel-in-progress: false", job)
 
-    def test_promote_moves_stable_to_the_commit_tests_checked(self):
-        promote = _read("promote.yml")
-        self.assertIn('git push origin "$SHA:refs/heads/stable"', promote)
-        self.assertIn("SHA: ${{ inputs.sha || github.sha }}", promote)
-        self.assertIn("ref: ${{ inputs.sha || github.sha }}", promote)
-        self.assertIn("group: promote\n", promote)
+    def test_a_release_bumps_the_latest_tag_builds_the_image_and_makes_the_release_with_generated_notes(self):
+        job = _job(_read("tests.yml"), "release")
+        self.assertIn("git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname", job)
+        self.assertIn("$((patch + 1))", job)
+        self.assertIn('--build-arg "USHER_BUILD_VERSION=$VERSION"', job)
+        self.assertIn('--tag "$IMAGE:$VERSION" --tag "$IMAGE:latest"', job)
+        self.assertIn("--generate-notes", job)
+        self.assertIn('--target "$GITHUB_SHA"', job)
+        # The image comes first: a failed build leaves no tag, so the next run takes the same number.
+        self.assertLess(job.index("buildx build"), job.index("gh release create"))
 
-    def test_a_merge_releases_nothing(self):
-        """Releases are made by the Release workflow (tests/test_release_workflow.py): nothing a merge starts tags, publishes
-        a release or builds an image."""
-        for name in ("promote.yml", "tests.yml", "auto-merge.yml"):
-            text = _read(name)
-            for word in ("gh release", "buildx", "docker login", "uses: ./.github/workflows/release.yml"):
-                self.assertNotIn(word, text, f"{name}: {word}")
+    def test_nothing_is_committed_or_attested(self):
+        text = _read("tests.yml")
+        for word in ("git push", "git commit", "attest", "id-token", "app_token"):
+            self.assertNotIn(word, text, word)
 
-    def test_auto_merge_closes_the_issues_a_pr_fixes(self):
+    def test_the_version_comes_from_the_build_not_the_repository(self):
+        dockerfile = (WORKFLOWS.parent.parent / "Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("ARG USHER_BUILD_VERSION", dockerfile)
+        self.assertIn("ENV USHER_BUILD_VERSION=", dockerfile)
+        init = (WORKFLOWS.parent.parent / "usher" / "__init__.py").read_text(encoding="utf-8")
+        self.assertNotRegex(init, r'__version__ = "\d')
+        self.assertFalse((WORKFLOWS.parent.parent / "CHANGELOG.md").exists())
+
+    def test_the_merge_closes_the_issues_a_pr_fixes(self):
         """A merge made with the workflow's own token doesn't close `Fixes #n` issues by itself."""
-        text = _read("auto-merge.yml")
-        self.assertIn("issues: write", text)
-        self.assertRegex(text, r"fix\(e\[sd\]\)\?")
-        self.assertRegex(text, r"close\[sd\]\?")
-        self.assertRegex(text, r"resolve\[sd\]\?")
-        self.assertIn("state_reason=completed", text)
-        self.assertNotIn("${{ github.event.workflow_run.pull_requests", text)  # never put PR text in a shell line
-
-    def test_auto_merge_waits_for_tests_and_starts_them_on_main(self):
-        text = _read("auto-merge.yml")
-        self.assertIn("workflows: [Tests]", _on_block(text))
-        self.assertIn("github.event.workflow_run.conclusion == 'success'", text)
-        self.assertIn("gh workflow run tests.yml --ref main", text)
-
-    def test_auto_merge_only_merges_the_tested_commit_from_this_repo(self):
-        text = _read("auto-merge.yml")
-        self.assertIn('--match-head-commit "$SHA"', text)
-        self.assertIn("head_repository.full_name == github.repository", text)
-        self.assertIn('index("hold")', text)
+        job = _job(_read("tests.yml"), "merge")
+        self.assertIn("issues: write", job)
+        self.assertRegex(job, r"fix\(e\[sd\]\)\?")
+        self.assertRegex(job, r"close\[sd\]\?")
+        self.assertRegex(job, r"resolve\[sd\]\?")
+        self.assertIn("state_reason=completed", job)
 
     def test_merged_branches_are_deleted(self):
-        text = _read("auto-merge.yml")
-        self.assertEqual(text.count('git/refs/heads/$BRANCH"'), 2)
+        self.assertEqual(_job(_read("tests.yml"), "merge").count('git/refs/heads/$BRANCH"'), 1)
 
 
 def _jobs(text):
@@ -95,7 +128,7 @@ class ActionsMinutesTests(unittest.TestCase):
 
     def test_tests_and_privacy_check_are_one_job(self):
         text = _read("tests.yml")
-        self.assertEqual(_jobs(text), ["test", "promote"])
+        self.assertEqual(_jobs(text), ["test", "merge", "release"])
         test_job = re.search(r"(?m)^  test:\n((?:    .*\n|\n)+)", text).group(1)
         self.assertIn("coverage run -m unittest discover -s tests -t .", test_job)
         self.assertIn("PRIVACY_PATTERNS", test_job)
@@ -111,8 +144,8 @@ class ActionsMinutesTests(unittest.TestCase):
         block = re.search(r"(?m)^concurrency:\n((?:  .*\n)+)", text)
         self.assertIsNotNone(block, "Tests has no workflow-level concurrency")
         block = block.group(1)
-        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", block)
-        # Runs on main get a group each (run_id), so a later one can't cancel or replace a pending promotion.
+        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'edited' }}", block)
+        # Runs on main get a group each (run_id), so a later one can't cancel or replace a pending release.
         self.assertIn("github.event_name == 'pull_request' && github.ref || github.run_id", block)
 
     def test_dependabot_is_monthly_and_grouped(self):
@@ -123,26 +156,6 @@ class ActionsMinutesTests(unittest.TestCase):
         self.assertNotIn("interval: weekly", text)
         self.assertNotIn("interval: daily", text)
         self.assertEqual(len(re.findall(r'(?m)^        patterns: \["\*"\]$', text)), len(ecosystems))
-
-    def test_auto_merge_promotes_without_a_second_run_when_it_is_safe(self):
-        text = _read("auto-merge.yml")
-        self.assertIn("promote_sha=$merged", text)
-        # Safe only if the squash commit holds exactly the tree of the head commit Tests passed on.
-        self.assertIn('git/commits/$merged" --jq \'.tree.sha\'', text)
-        self.assertIn('git/commits/$SHA" --jq \'.tree.sha\'', text)
-        self.assertIn('[ "$merged_tree" = "$tested_tree" ]', text)
-        self.assertNotIn("parents", text)
-        # Dependabot's runs skip the privacy check, so their merges are always tested on main.
-        self.assertIn("TESTED_BY: ${{ github.event.workflow_run.actor.login }}", text)
-        self.assertIn('[ "$TESTED_BY" != "dependabot[bot]" ]', text)
-        job = re.search(r"(?m)^  promote:\n((?:    .*\n|\n)+)", text)
-        self.assertIsNotNone(job, "Auto-merge has no promote job")
-        job = job.group(1)
-        self.assertRegex(job, r"(?m)^    needs: \[merge\]$")
-        self.assertIn("if: needs.merge.outputs.promote_sha != ''", job)
-        self.assertRegex(job, r"(?m)^    uses: \./\.github/workflows/promote\.yml$")
-        self.assertIn("sha: ${{ needs.merge.outputs.promote_sha }}", job)
-        self.assertRegex(_on_block(_read("promote.yml")), r"(?m)^      sha:\n")
 
 
 class UpstreamCheckTests(unittest.TestCase):
@@ -209,7 +222,7 @@ class SquashMergeTests(unittest.TestCase):
     """Each pull request lands on main as one commit: its title, Summary and Fixes lines, nothing collected from its commits."""
 
     def setUp(self):
-        self.text = _read("auto-merge.yml")
+        self.text = _job(_read("tests.yml"), "merge")
 
     def test_merges_as_one_squash_commit(self):
         merges = re.findall(r"gh pr merge .*", self.text)
@@ -219,7 +232,7 @@ class SquashMergeTests(unittest.TestCase):
 
     def test_message_is_the_title_and_a_short_body(self):
         merge = re.search(r"gh pr merge .*", self.text).group(0)
-        self.assertIn('--subject "$title (#$number)"', merge)
+        self.assertIn('--subject "$title (#$NUMBER)"', merge)
         self.assertIn('--body-file "$RUNNER_TEMP/message"', merge)
         self.assertIn('keep = ($0 == "## Summary")', self.text)  # the description's Summary, not all of it
 
@@ -256,109 +269,32 @@ class SquashMergeTests(unittest.TestCase):
         self.assertIn('> "$RUNNER_TEMP/message"', build)
         self.assertNotIn("RUNNER_TEMP/commits", build)
 
-    def test_tests_check_the_text_again_when_it_is_edited(self):
-        text = _read("tests.yml")
-        self.assertRegex(_on_block(text), r"types: \[[^\]]*\bedited\b")  # a fixed text is checked again
-        self.assertNotRegex(text, r"run: \|[^\n]*\n[^\n]*\$\{\{ github\.event\.pull_request\.body")
-
-    def test_pull_request_text_check_reads_the_current_description(self):
-        """The event carries the description as it was when the pull request opened, so the check asks GitHub
-        for the text now."""
-        text = _read("tests.yml")
-        step = text.split("- name: Check the pull request text", 1)[1].split("- name:", 1)[0]
-        self.assertNotIn("github.event.pull_request.body", step)
-        self.assertNotIn("PR_BODY", step)
-        self.assertIn('gh api "repos/$GITHUB_REPOSITORY/' + 'pulls/$NUMBER" --jq .body', step)
-        self.assertIn("NUMBER: ${{ github.event.pull_request.number }}", step)
-        self.assertIn("pull-requests: read", text)
-        self.assertLess(text.index("coverage run"), text.index("- name: Check the pull request text"))
-
     def test_no_pull_request_text_in_a_shell_line(self):
         self.assertNotIn("${{ github.event.pull_request.title", self.text)
         self.assertNotIn("${{ github.event.pull_request.body", self.text)
 
 
-class ReleaseNotesTests(unittest.TestCase):
-    """The release's notes are its section of CHANGELOG.md (tests/test_release_notes.py has the builder's cases)."""
-
+class TypeLabelTests(unittest.TestCase):
     def test_pull_request_takes_its_issues_type_labels(self):
-        text = _read("auto-merge.yml")
+        text = _job(_read("tests.yml"), "merge")
         self.assertIn("grep -xE 'bug|enhancement|feature'", text)
-        self.assertIn('issues/$number/labels" -f "labels[]=$label"', text)
+        self.assertIn('issues/$NUMBER/labels" -f "labels[]=$label"', text)
         # Labelled before merging, so the merged pull request can be filtered by type at once.
-        self.assertLess(text.index('issues/$number/labels"'), text.index("gh pr merge"))
-
-    def test_release_doesnt_read_pull_request_titles(self):
-        release = _read("release.yml")
-        self.assertIn('--title "Usher $VERSION"', release)
-        self.assertNotIn(".title", release)
+        self.assertLess(text.index('issues/$NUMBER/labels"'), text.index("gh pr merge"))
 
 
-def _dependabot_commit(*updates):
-    """A Dependabot commit message in its own format, with one metadata entry per (name, update type)."""
-    entries = "".join(
-        f"- dependency-name: {name}\n"
-        "  dependency-version: 2.0.0\n"
-        "  dependency-type: direct:production\n"
-        f"  update-type: version-update:semver-{kind}\n"
-        "  dependency-group: actions\n"
-        for name, kind in updates
-    )
-    subject = "chore(deps): bump the actions group with updates"
-    return f"{subject}\n\nUpdates `example/action` from 1.0.0 to 2.0.0\n\n---\nupdated-dependencies:\n{entries}...\n"
+class DependabotTests(unittest.TestCase):
+    """Dependabot's token can only read, so a person merges its pull requests; the merge job never takes one."""
 
-
-class DependabotMajorHoldTests(unittest.TestCase):
-    """Patch and minor Dependabot updates merge by themselves; a major one waits for a person."""
-
-    def setUp(self):
-        self.text = _read("auto-merge.yml")
-
-    def _is_held(self, message):
-        """Runs the workflow's own check on a pull request whose commits have this message."""
-        pattern = re.search(r"grep -qE '([^']+)' \"\$RUNNER_TEMP/commits\"", self.text)
-        self.assertIsNotNone(pattern, "Auto-merge doesn't check the commits for a major update")
-        with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".txt") as commits:
-            commits.write(message)
-            commits.flush()
-            return subprocess.run(["grep", "-qE", pattern.group(1), commits.name], check=False).returncode == 0
-
-    def test_a_major_update_is_held(self):
-        self.assertTrue(self._is_held(_dependabot_commit(("example/action", "major"))))
-
-    def test_one_major_update_in_a_group_holds_the_group(self):
-        self.assertTrue(self._is_held(_dependabot_commit(("example/one", "minor"), ("example/two", "major"))))
-
-    def test_patch_and_minor_updates_merge(self):
-        self.assertFalse(self._is_held(_dependabot_commit(("example/one", "minor"), ("example/two", "patch"))))
-        self.assertFalse(self._is_held("fix(ci): mention version-update:semver-major in prose\n"))
-
-    def test_reads_every_commit_of_a_dependabot_pull_request(self):
-        self.assertIn("""[ "$(jq -r '.user.login' "$RUNNER_TEMP/pr.json")" = "dependabot[bot]" ]""", self.text)
-        self.assertLess(self.text.index('"$RUNNER_TEMP/commits"'), self.text.index('"dependabot[bot]" ]'))
-        # Saved to a file first: grep -q stopping early would fail the pipe under pipefail and hide a match.
-        self.assertIn(
-            """gh api --paginate "repos/$GH_REPO/pulls/$number/commits" --jq '.[].commit.message' """
-            """> "$RUNNER_TEMP/commits\"""",
-            self.text,
-        )
-
-    def test_held_with_the_label_and_a_comment_before_any_merge(self):
-        hold = self.text.index('issues/$number/labels" -f "labels[]=hold"')
-        comment = self.text.index('issues/$number/comments" -F "body=@$RUNNER_TEMP/major"')
-        self.assertLess(self.text.index('"$RUNNER_TEMP/commits"'), hold)
-        self.assertLess(hold, self.text.index("gh pr merge"))
-        self.assertLess(comment, self.text.index("gh pr merge"))
-        self.assertLess(hold, self.text.index('issues/$number/labels" -f "labels[]=$label"'))
-        self.assertIn("major version update", self.text)
+    def test_dependabot_pull_requests_are_left_for_a_person(self):
+        self.assertIn("github.event.pull_request.user.login != 'dependabot[bot]'", _job(_read("tests.yml"), "merge"))
 
     def test_hold_label_is_kept(self):
         self.assertRegex(_read("labels.yml"), r"gh label create hold .*--force")
 
-    def test_rule_is_written_next_to_the_dependabot_notes(self):
+    def test_the_rule_is_written_next_to_the_dependabot_notes(self):
         notes = (WORKFLOWS.parent / "dependabot.yml").read_text(encoding="utf-8")
-        self.assertIn("major", notes)
-        self.assertIn("hold", notes)
+        self.assertIn("by hand", notes)
 
 
 class PriorityLabelTests(unittest.TestCase):
@@ -388,11 +324,6 @@ class NeedsServerLabelTests(unittest.TestCase):
         self.assertIn("/labels", text)
         self.assertIn("needs-server", text)
         self.assertNotIn("${{ github.event.pull_request.title", text)  # never put PR text in a shell line
-
-    def test_the_label_stays_and_the_release_notes_come_from_the_changelog(self):
-        self.assertIn("needs-server", _read("labels.yml"))
-        self.assertFalse((WORKFLOWS.parent / "release.yml").exists())  # the label grouping of generated notes
-        self.assertNotIn("--generate-notes", _read("release.yml"))
 
 
 if __name__ == "__main__":

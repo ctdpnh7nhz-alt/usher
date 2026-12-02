@@ -1,21 +1,28 @@
 name: Tests
-# One job, so each run sets up one runner.
-# Further checks belong in this job as steps too; anything slow (a Python version matrix, the image health
-# check) belongs in the Weekly checks workflow, not on every pull request.
+# The one workflow for testing, merging and releasing.
+# test: ruff, the unit tests and the other checks, on a pull request and on every push to main. Further checks belong
+# in this job as steps too; anything slow (a Python version matrix, the image health check) belongs in the Weekly
+# checks workflow, not on every pull request.
+# merge: when test passes on a pull request from a branch of this repository, squash-merges it and starts this
+# workflow on main. A merge made with the workflow's own token starts no push run, but a run started by hand does.
+# Dependabot's pull requests are not merged here: its token can only read, so a person merges them.
+# release: on main, once test passes, bumps the patch number of the latest tag, builds and publishes the image with
+# that version and creates the release with GitHub's generated notes. Nothing is committed to main.
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, edited]   # edited: the pull request text is checked
+    types: [opened, synchronize, reopened, ready_for_review, edited]   # edited: the title and description are checked for identifying details
   push:
     branches: [main]
-  workflow_dispatch:    # Auto-merge starts this on main when it can't reuse the pull request's result
+  workflow_dispatch:    # the merge job starts this on main after a merge, which starts no push run by itself
 permissions:
   contents: read
-  pull-requests: read    # the pull request text is read at run time
+  pull-requests: read    # the title and description are read at run time
 concurrency:
-  # A new push to a pull request cancels the run for its previous commit. Runs on main each get a group
-  # of their own, so they are never cancelled or replaced by a later one (each may be promoted).
+  # A new push to a pull request cancels the run for its previous commit (an edit of its text does not, so it can't
+  # cancel a merge half way). Runs on main each get a group
+  # of their own, so they are never cancelled or replaced by a later one (each may be released, if it is main's newest).
   group: tests-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'edited' }}
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -95,59 +102,18 @@ jobs:
           coverage report
 
       - name: Build the image
-        # Build only, nothing is started: a Dockerfile that doesn't parse or build fails here, before Promote
-        # can move stable. The slower start-up check stays in the Weekly checks workflow.
+        # Build only, nothing is started: a Dockerfile that doesn't parse or build fails here, before a
+        # release is made from it. The slower start-up check stays in the Weekly checks workflow.
         run: docker build -t usher-check .
-
-      - name: Check the pull request text
-        # The text must not state a test count or result: this run is the result, and How to test names the
-        # command to run. A count or "all"/"every" must come before "tests", so "adds three tests" and "once
-        # Tests pass" are not results (tests/test_pr_text_check.py has the cases). Only the line number is
-        # printed, not the text.
-        if: github.event_name == 'pull_request'
-        # The text is read now, not from the event: the event carries the description as it was when the
-        # pull request opened, and an edit made with a workflow's own token starts no new run.
-        env:
-          GH_TOKEN: ${{ github.token }}
-          NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          body=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" --jq .body)
-          body=$(printf '%s\n' "$body" | tr -d '\r')
-          hits=$(printf '%s\n' "$body" | grep -niE '\b([0-9]+|all|every)( [a-z0-9-]+){0,2} tests? (all |now |still )?(pass|fail|succeed)(es|s|ed|ing)?\b|\btest suite (now |still )?(pass|fail|succeed)(es|s|ed|ing)?\b|\b[0-9]+ passed\b|\bran [0-9]+ tests?\b|\b(ok|failed) \((skipped|failures|errors)=' | cut -d: -f1 | paste -sd ' ' - || true)
-          if [ -n "$hits" ]; then
-            echo "::error::The pull request text states a test count or result (line(s) $hits). How to test names the command to run, not what it printed: Tests runs it on every pull request."
-            exit 1
-          fi
-
-      - name: Check the lines the pull request text must have
-        # Rules the reviewer agent used to check (.github/scripts/pr_gates.py lists the paths, and
-        # tests/test_pr_gates.py has the cases): a Fixes #<n> line; whether the change alters how a screen looks,
-        # so the phone check is asked for; "Reviewer: ran" for a change to sign-in, sessions, what is kept on the
-        # device, the workflows, the Dockerfile, compose files or deploy/, or of more than 300 lines; and a change
-        # under tests/ (or a reason) for a change to the app; a line in CHANGELOG.md (or a "Changelog: not needed"
-        # reason) for a change to usher/, web/, deploy/ or a Dockerfile, while a change to only the project's own
-        # workings or its documentation leaves CHANGELOG.md alone. A change to web/sw.js counts as sensitive, so a
-        # service worker change always needs the reviewer.
-        # Dependabot's pull requests name no issue and only change versions, so they skip it. The author is checked,
-        # not who started the run, so someone editing a Dependabot pull request doesn't bring the rules back.
-        if: github.event_name == 'pull_request' && github.event.pull_request.user.login != 'dependabot[bot]'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          NUMBER: ${{ github.event.pull_request.number }}
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
-        run: |
-          gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" --jq .body > "$RUNNER_TEMP/pull-request.md"
-          env -u GH_TOKEN python3 .github/scripts/pr_gates.py "$BASE" "$HEAD" "$RUNNER_TEMP/pull-request.md"
 
       - name: Look for identifying details
         # Fails if any tracked file matches a pattern in the PRIVACY_PATTERNS secret
         # (one extended regex per line, matched case-insensitively). Only file:line is
         # printed, never the matched text. Dependabot runs get no secrets and only
-        # change version numbers, so they skip this; Auto-merge then tests main again.
+        # change version numbers, so they skip this.
         # A pull request from a fork gets no secrets either, so it is skipped with a
         # notice and a line in the run's summary: a person merges it by hand, and that push to main runs this step
-        # before Promote moves stable. Without the secret, a run here still fails.
+        # before a release is made. Without the secret, a run here still fails.
         if: github.actor != 'dependabot[bot]'
         env:
           PATTERNS: ${{ secrets.PRIVACY_PATTERNS }}
@@ -196,7 +162,7 @@ jobs:
               exit 1
             fi
           fi
-          # On main (a push, or the run Auto-merge starts) there is no pull request text to read, so the newest
+          # On main (a push, or the run the merge job starts) there is no pull request text to read, so the newest
           # commit's message is, which also covers a fork's pull request merged by hand. Only that it matched is said.
           if [ -z "$NUMBER" ]; then
             if ! found=$(env -u GH_TOKEN python3 "$GITHUB_WORKSPACE/tools/identifying_details.py" --head-message "$RUNNER_TEMP/patterns" 2>&1); then
@@ -206,12 +172,188 @@ jobs:
           fi
           echo "No identifying details found ($(grep -c . "$RUNNER_TEMP/patterns") patterns checked)."
 
-  promote:
-    # On main only (a push, or the run Auto-merge starts after merging), once the tests and the privacy check pass.
+  merge:
+    # Once test passes on a pull request from a branch of this repository: squash-merge it with the summary and the
+    # Fixes lines as the message, delete the branch, close what it fixes and start this workflow on main (whose
+    # release job makes the release). Never a fork's pull request (a person reviews and merges it) nor Dependabot's,
+    # whose token only reads. The `hold` label keeps a pull request open.
+    needs: [test]
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]' &&
+      github.event.pull_request.head.ref != 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write         # squash-merge, delete the branch
+      pull-requests: write    # label, mark ready, merge
+      issues: write           # label, close the fixed issues
+      actions: write          # start this workflow on main
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SHA: ${{ github.event.pull_request.head.sha }}
+      NUMBER: ${{ github.event.pull_request.number }}
+      BRANCH: ${{ github.event.pull_request.head.ref }}
+    steps:
+      - name: Label, squash, delete the branch, close fixed issues, and test main
+        env:
+          PATTERNS: ${{ secrets.PRIVACY_PATTERNS }}
+        run: |
+          gh api "repos/$GH_REPO/pulls/$NUMBER" > "$RUNNER_TEMP/pr.json"
+          if [ "$(jq -r '.state' "$RUNNER_TEMP/pr.json")" != open ]; then echo "#$NUMBER is not open."; exit 0; fi
+          if [ "$(jq -r '.head.sha' "$RUNNER_TEMP/pr.json")" != "$SHA" ]; then echo "#$NUMBER has a newer commit; its own run decides."; exit 0; fi
+          if [ "$(jq -r '[.labels[].name] | index("hold") != null' "$RUNNER_TEMP/pr.json")" = true ]; then echo "#$NUMBER is on hold."; exit 0; fi
+          # This job runs from the pull request's own copy of the workflow, so a pull request that changes the workflows
+          # or the script that checks the squash text could change its own gate: a person merges those.
+          if gh api --paginate "repos/$GH_REPO/pulls/$NUMBER/files" --jq '.[].filename' | grep -qE '^(\.github/workflows/|tools/identifying_details\.py$)'; then
+            echo "#$NUMBER changes the workflows or the privacy check; a person merges it."
+            exit 0
+          fi
+          draft=$(jq -r '.draft' "$RUNNER_TEMP/pr.json")
+          title=$(jq -r '.title' "$RUNNER_TEMP/pr.json")
+          jq -r '.body // ""' "$RUNNER_TEMP/pr.json" | tr -d '\r' > "$RUNNER_TEMP/description"
+          fixed=$({ grep -oiE '\b(close[sd]?|fix(e[sd])?|resolve[sd]?):? +#[0-9]+\b' "$RUNNER_TEMP/description" || true; } \
+                    | sed 's/.*#//' | sort -un)
+
+          # The message is the Summary section, then one Fixes line per issue, without the template's comments.
+          summary=$(awk '/^## /{keep = ($0 == "## Summary"); next} keep && !/^<!--.*-->$/' "$RUNNER_TEMP/description" \
+                      | sed '/./,$!d')
+          {
+            if [ -n "$summary" ]; then printf '%s\n\n' "$summary"; fi
+            for issue in $fixed; do echo "Fixes #$issue"; done
+          } | cat -s | sed '/./,$!d' > "$RUNNER_TEMP/message"
+
+          # The squash commit's text lands in main's history, so it gets the same check for identifying details as the
+          # files, with the script from main (this pull request's own copy could be changed to pass).
+          if ! printf '%s\n' "$PATTERNS" | tr -d '\r' | sed '/^[[:space:]]*$/d' > "$RUNNER_TEMP/patterns" || [ ! -s "$RUNNER_TEMP/patterns" ]; then
+            echo "::error::The repo secret PRIVACY_PATTERNS is not set, so the squash commit's text was not checked; #$NUMBER is not merged."
+            exit 1
+          fi
+          gh api -H 'Accept: application/vnd.github.raw' "repos/$GH_REPO/contents/tools/identifying_details.py?ref=main" \
+            > "$RUNNER_TEMP/identifying_details.py"
+          if [ ! -s "$RUNNER_TEMP/identifying_details.py" ]; then
+            echo "::error::The check for identifying details could not be fetched from main; #$NUMBER is not merged."
+            exit 1
+          fi
+          check() { env -u GH_TOKEN -u PATTERNS python3 -I "$RUNNER_TEMP/identifying_details.py" "$@" 2>&1; }
+          if ! problem=$(check --check-patterns "$RUNNER_TEMP/patterns"); then
+            echo "::error::${problem:-The patterns could not be checked.}"
+            exit 1
+          fi
+          printf '%s\n' "$title (#$NUMBER)" > "$RUNNER_TEMP/squash-subject"
+          if ! found=$(check --squash "$RUNNER_TEMP/patterns" "$RUNNER_TEMP/squash-subject" "$RUNNER_TEMP/message"); then
+            echo "::error::${found:-The search for identifying details failed.}"
+            case "$found" in
+              Identifying*)
+                printf '%s\n' "$found" "Edit the text, then run Tests again so the pull request can merge." > "$RUNNER_TEMP/blocked"
+                gh api "repos/$GH_REPO/issues/$NUMBER/comments" -F "body=@$RUNNER_TEMP/blocked" >/dev/null || true ;;
+            esac
+            exit 1
+          fi
+
+          # The pull request takes the type label of the issues it fixes.
+          labels=""
+          for issue in $fixed; do
+            issue_labels=$(gh api "repos/$GH_REPO/issues/$issue" --jq 'select(.pull_request | not) | .labels[].name') \
+              || { echo "::warning::Couldn't read #$issue's labels."; continue; }
+            labels+="$issue_labels"$'\n'
+          done
+          for label in $(printf '%s' "$labels" | { grep -xE 'bug|enhancement|feature' || true; } | sort -u); do
+            gh api "repos/$GH_REPO/issues/$NUMBER/labels" -f "labels[]=$label" >/dev/null
+            echo "Labelled #$NUMBER $label."
+          done
+
+          if [ "$draft" = "true" ]; then gh pr ready "$NUMBER"; fi
+          gh pr merge "$NUMBER" --squash --match-head-commit "$SHA" --subject "$title (#$NUMBER)" --body-file "$RUNNER_TEMP/message"
+          gh api -X DELETE "repos/$GH_REPO/git/refs/heads/$BRANCH" || echo "Branch $BRANCH was already gone."
+
+          for issue in $fixed; do
+            state=$(gh api "repos/$GH_REPO/issues/$issue" --jq 'if .pull_request then "pr" else .state end' || echo missing)
+            if [ "$state" = "open" ]; then
+              gh api -X PATCH "repos/$GH_REPO/issues/$issue" -f state=closed -f state_reason=completed >/dev/null \
+                && echo "Closed #$issue (fixed by #$NUMBER)." || echo "::warning::Couldn't close #$issue."
+            else
+              echo "#$issue is $state; left as it is."
+            fi
+          done
+
+          # Last, so a failure here leaves the merge and the closed issues as they are and is plain in the run.
+          gh workflow run tests.yml --ref main
+
+  release:
+    # On main only (a push, or the run the merge job starts), once test passes. Every such run is a release: the
+    # patch number of the latest tag goes up by one. The image is published first, so a failed build leaves no tag
+    # and the next run takes the same number.
     needs: [test]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    uses: ./.github/workflows/promote.yml
-    permissions:    # the ceiling for Promote, whose jobs each take only their part (see promote.yml)
-      contents: write
-      pull-requests: write
-      issues: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write     # tag the commit, publish the release
+      packages: write     # push the image
+    concurrency:
+      group: release
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0    # every tag, to find the latest
+          persist-credentials: false
+      - name: Work out the version
+        id: version
+        run: |
+          # Only main's newest commit is released, and only once: a run held up until a later merge was released
+          # would publish older code as the newest version, and a re-run of an old run would release the same code again.
+          newest=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [ "$newest" != "$GITHUB_SHA" ]; then
+            echo "::notice::main has moved on; its newest commit is released by its own run."
+            exit 0
+          fi
+          if [ -n "$(git tag --points-at "$GITHUB_SHA")" ]; then
+            echo "::notice::This commit is already released."
+            exit 0
+          fi
+          echo "release=yes" >> "$GITHUB_OUTPUT"
+          latest=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1)
+          case "$latest" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "::error::No release tag like v1.2.3 found to count on from."; exit 1 ;;
+          esac
+          IFS=. read -r major minor patch <<< "${latest#v}"
+          echo "version=$major.$minor.$((patch + 1))" >> "$GITHUB_OUTPUT"
+          echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+      - name: Sign in to the registry
+        if: steps.version.outputs.release == 'yes'
+        env:
+          ACTOR: ${{ github.actor }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+      - name: Set up emulation for the arm64 build
+        if: steps.version.outputs.release == 'yes'
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+      - name: Build and publish the image for both platforms
+        if: steps.version.outputs.release == 'yes'
+        env:
+          IMAGE: ${{ steps.version.outputs.name }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          docker buildx create --name usher --driver docker-container --use
+          docker buildx build \
+            --platform linux/amd64,linux/arm64 \
+            --build-arg "USHER_BUILD_VERSION=$VERSION" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --label "org.opencontainers.image.licenses=MIT" \
+            --tag "$IMAGE:$VERSION" --tag "$IMAGE:latest" \
+            --push .
+      - name: Publish the release
+        if: steps.version.outputs.release == 'yes'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: gh release create "v$VERSION" --target "$GITHUB_SHA" --title "Usher $VERSION" --generate-notes

@@ -7,7 +7,7 @@ from pathlib import Path
 from usher.config import KEYS
 
 ROOT = Path(__file__).resolve().parent.parent
-PAGES = ["README.md", "CHANGELOG.md", "SECURITY.md", "SUPPORT.md", "CONTRIBUTING.md", "LICENSE"] + [
+PAGES = ["README.md", "SECURITY.md", "SUPPORT.md", "CONTRIBUTING.md", "LICENSE"] + [
     f"docs/{n}.md" for n in ("configuration", "architecture", "interface", "security", "features", "glossary", "credits")
 ]
 
@@ -50,17 +50,6 @@ class DocsSetTests(unittest.TestCase):
         for needed in ("question", "Settings → About", "Status → Logs", "docs/configuration.md", "deploy/README.md", "SECURITY.md"):
             self.assertIn(needed, text)
         self.assertIn("(SUPPORT.md)", read("README.md"))
-
-    def test_changelog_is_not_ahead_of_the_app(self):
-        """A version that changed nothing a person would notice has no entry, so the newest entry may be older."""
-        from usher import __version__
-        from usher.changelog import parse
-
-        def number(version):
-            return tuple(int(n) for n in version.split("."))
-
-        newest = parse(read("CHANGELOG.md"))[0]["version"]
-        self.assertLessEqual(number(newest), number(__version__))
 
     def test_licence_is_mit_with_a_generic_copyright_line(self):
         text = read("LICENSE")

@@ -63,7 +63,7 @@ class DockerignoreTests(unittest.TestCase):
     def test_nothing_the_dockerfile_copies_is_excluded(self):
         dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
         dockerignore = (ROOT / ".dockerignore").read_text(encoding="utf-8")
-        self.assertIn("CHANGELOG.md", copy_sources(dockerfile))
+        self.assertIn("usher", copy_sources(dockerfile))
         self.assertEqual(excluded_sources(dockerfile, dockerignore), [])
 
     def test_other_markdown_files_stay_out_of_the_image(self):
@@ -77,8 +77,8 @@ class DockerignoreTests(unittest.TestCase):
         self.assertEqual(excluded_sources(dockerfile, dockerignore), ["README.md"])
 
     def test_the_old_ignore_file_is_caught(self):
-        dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
-        self.assertEqual(excluded_sources(dockerfile, "*.md\n"), ["CHANGELOG.md"])
+        dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8") + "COPY NOTES.md .\n"
+        self.assertEqual(excluded_sources(dockerfile, "*.md\n"), ["NOTES.md"])
 
 
 if __name__ == "__main__":

@@ -12,12 +12,6 @@
 
 <!-- How to see that it works. It names the command to run, not what it printed: no test count or result. -->
 
-<!-- yes when the change alters how any screen looks, so it is checked on a phone; no otherwise. -->
-Changes how a screen looks:
-
-<!-- The Tests workflow checks the lines below (.github/scripts/pr_gates.py).
-Add `Reviewer: ran` on its own line once a review has read the diff (CONTRIBUTING.md, Review). It is required when the change touches sign-in or sessions, anything kept on the device (such as `web/sw.js` or `web/data.js`), the workflows, the Dockerfile, compose files or `deploy/`, or changes more than 300 lines.
-A change to `usher/` or `web/` that changes nothing under `tests/` needs a line `Tests: not needed — <reason>`.
-A change to `usher/`, `web/`, `deploy/` or the `Dockerfile` that adds no line to `CHANGELOG.md` needs a line `Changelog: not needed — <reason>`; a change to only `.github/`, `tests/`, the coding-session settings folder or documentation leaves `CHANGELOG.md` unchanged (CONTRIBUTING.md, Changelog). -->
+<!-- The merge job closes the issues named in `Fixes #<n>` lines when the pull request merges, and the Summary is the squash commit's message. -->
 
 Fixes #

@@ -2,8 +2,8 @@
 
 `web/updater.js` and `web/sw.js` hold a placeholder instead of a number. The server swaps in the build when it serves
 them. The build is the version plus a fingerprint of everything in `web/`, so a phone gets a new service worker (whose
-cache name is the build) and a new build number after every deploy that changes the app, not only after a release, while
-`usher/__init__.py` stays the only place the version is written."""
+cache name is the build) and a new build number after every deploy that changes the app, even one built outside a
+release, which says 0.0.0 for its version."""
 
 import hashlib
 from pathlib import Path

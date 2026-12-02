@@ -91,8 +91,8 @@ class PullRequestCareTests(unittest.TestCase):
         self.text = section(read(CONTRIBUTING), "Looking after a pull request")
         self.assertIsNotNone(self.text, "CONTRIBUTING.md has no Looking after a pull request section")
 
-    def test_leaves_merging_to_auto_merge(self):
-        for phrase in ("Auto-merge", "`hold`", "Never merge or approve"):
+    def test_leaves_merging_to_the_workflow(self):
+        for phrase in ("squash-merges", "`hold`", "Never merge or approve"):
             self.assertIn(phrase, self.text)
 
     def test_fixes_red_tests_without_weakening_them(self):

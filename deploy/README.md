@@ -22,7 +22,6 @@ This is the way to run Usher. Nothing is built on your machine. Each release pub
 5. `docker compose up -d --wait`, then add the first account. With no account yet Usher prints a setup code (`docker compose logs usher`); open your address, enter the code and create the account on the Setup page. It becomes the admin, who can save settings and secrets in the app from then on. Or: `docker compose exec usher python -m usher.cli add <name>` asks for a password, as `usher-user add` does in the install folder below. Then sign in.
 6. To update, `docker compose pull && docker compose up -d`; to go back, set the previous version in `USHER_VERSION` and run the same command. The data volume keeps accounts and requests. Settings → About → Updates says when a newer release is out.
 
-To check where an image came from, `gh attestation verify oci://ghcr.io/minegene-labs/usher:<version> --repo minegene-labs/usher` verifies its provenance.
 
 The steps above under Install are all most people need. The next section is for an install folder set up with `setup.sh`, which adds a helper for accounts and updates; Security model and Upgrading cover both ways. Building Usher from source is only for working on it (see Developing in the main README).
 
@@ -109,7 +108,7 @@ Its lines are in the journal: `journalctl -t usher-update` (the timer's runs als
 ## Security model
 
 - **The server only pulls.** It asks the public repository for its release tags over HTTPS and pulls the image of a release from `ghcr.io`, with no key and no credential of any kind; TLS vouches for both, and `setup.sh` refuses an address that isn't `https://`. There is no CI runner on the server, no webhook, and nothing on the internet can connect to it to update it; GitHub holds no credential for the server.
-- **Only a published release is installed.** The image of a release is built by the Release workflow from the release commit, once the tests have passed on it, and its build provenance is attested (see below). A merged change reaches the server only with the next release, and only when you update or the daily update runs.
+- **Only a published release is installed.** The image of a release is built by the Tests workflow from the commit that was merged, once the tests have passed on it. A merged change reaches the server only with the next release, and only when you update or the daily update runs.
 - **What runs as root never arrives with an update.** `usher-update`, the timer and service units and `setup.sh` are installed by hand from `deploy/` and run from `/usr/local/bin` and `/etc/systemd/system`, so an update can't change what runs as root. A change to them waits for a person to run `setup.sh` again (see Upgrading).
 - **The container is locked down:** runs as 1000:1001, read-only filesystem, all capabilities dropped, `no-new-privileges`, memory and process limits. It mounts only its data, its settings, the three `config.xml` files read-only, and the recycle bin, and never the Docker socket.
 - **Secrets stay on the server,** in `.env` (root, 600), never in `usher.toml` or this repo.

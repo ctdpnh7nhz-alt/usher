@@ -1,10 +1,8 @@
 version: 2
 # Monthly, and one pull request per ecosystem: each update goes through Tests and a merge,
 # which cost Actions minutes.
-# Auto-merge squash-merges a patch or minor update once Tests pass. A pull request with a major version
-# update (in a group, any one of them) stays open with the "hold" label and a comment saying it is a major
-# update: a major version can change behaviour Tests don't cover, so a person reads its release notes and
-# merges it by hand.
+# Tests don't merge a Dependabot pull request: its token can only read. A person reads the release notes
+# (a major version can change behaviour Tests don't cover) and merges it by hand.
 # A release is only proposed once it is a week old, so one that is pulled or found to be compromised
 # soon after publishing never reaches a pull request.
 updates:

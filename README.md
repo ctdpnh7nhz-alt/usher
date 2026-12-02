@@ -92,7 +92,7 @@ Update with `docker compose pull && docker compose up -d`. A server that wants a
 | [docs/credits.md](docs/credits.md) | TMDB and JustWatch credits |
 | [deploy/README.md](deploy/README.md) | Installing, updating, upgrading |
 | [SUPPORT.md](SUPPORT.md) | Where to ask a question and what to include |
-| [CHANGELOG.md](CHANGELOG.md), [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md) | Changes, how to contribute, reporting a vulnerability |
+| [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md) | How to contribute, reporting a vulnerability |
 
 ## On the server
 

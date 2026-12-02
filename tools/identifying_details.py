@@ -18,7 +18,7 @@ file paths, but not author names, tag messages or ref names.
                                                            a pull request's title and description against the patterns,
                                                            printing only which of the two matched (Tests runs this)
     python3 tools/identifying_details.py --squash <patterns file> <subject file> <message file>
-                                                           the subject and message Auto-merge is about to give a squash
+                                                           the subject and message the merge job is about to give a squash
                                                            commit, printing only which of the two matched
     python3 tools/identifying_details.py --head-message <patterns file>
                                                            the newest commit's message (Tests runs this on main, where

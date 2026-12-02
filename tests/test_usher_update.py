@@ -214,7 +214,7 @@ class UsherUpdateTests(unittest.TestCase):
         self.assertEqual(self.reports() + self.checks(), [])
 
     def test_an_image_that_is_not_published_yet_changes_nothing_and_is_not_a_failure(self):
-        """The Release workflow tags a version a little before its image is pushed."""
+        """A tag could be seen before its image is pushed."""
         timer = self.run_update("--auto", FAKE_PULL_FAILS="1")
         self.assertEqual(timer.returncode, 0, timer.stderr)
         self.assertIn("can't be downloaded yet", timer.stderr)

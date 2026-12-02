@@ -20,9 +20,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir --only-binary=:all: -r requirements.txt
-COPY CHANGELOG.md .
 COPY usher/ usher/
 COPY web/ web/
+
+# Last, so a new version doesn't undo the layers above. Release passes it; a plain build says 0.0.0.
+ARG USHER_BUILD_VERSION=0.0.0
+ENV USHER_BUILD_VERSION=$USHER_BUILD_VERSION
 
 # The data folder belongs to the user below, so a new named volume mounted there (compose.yaml) starts out writable by it;
 # a folder mounted from the host (deploy/compose.yaml) is not affected.

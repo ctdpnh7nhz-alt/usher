@@ -75,7 +75,7 @@ case $REPO in
   https://*) ;;
   *) bad "USHER_REPO in $DIR/site.env must be an https:// address."; exit 1 ;;
 esac
-# The newest release is the highest vX.Y.Z tag: the Release workflow tags a version only when it publishes it.
+# The newest release is the highest vX.Y.Z tag: the release job tags a version only after its image is published.
 if ! TAGS=$(git ls-remote --tags --refs "$REPO" 'v*'); then
   if [ -n "$(find "$STATE/fetched" -mmin +1440 2>/dev/null)" ]; then
     bad "Usher updates: can't read the releases from GitHub for over a day (network or address)."
