@@ -84,6 +84,33 @@ class MissingSearchTests(unittest.TestCase):
         self.run_pass([episode(10, 5)])
         self.assertEqual(len(self.searches()), 2)
 
+    def test_reads_every_page_so_episodes_past_the_first_100_are_searched(self):
+        from usher.state import State
+
+        all_missing = [episode(i, 5) for i in range(1, 105)]
+
+        def get(path, **params):
+            if path == "wanted/missing":
+                page, size = params["page"], params["pageSize"]
+                return {"totalRecords": len(all_missing), "records": all_missing[(page - 1) * size : page * size]}
+            return {"records": []} if path == "queue" else []
+
+        self.sonarr.get.side_effect = get
+        radarr, prowlarr, tr, jf = mock.Mock(), mock.Mock(), mock.Mock(), mock.Mock()
+        radarr.get.side_effect = lambda p, **kw: {"records": []} if p == "queue" else []
+        prowlarr.get.return_value = []
+        jf.unplayed.return_value = []
+        jf.views.return_value = []
+        jf.resume.return_value = []
+        jf.next_up.return_value = []
+        jf.healthy.return_value = True
+        settings = mock.Mock(media_path="/srv/media", low_space_gb=30, recycle_dir="/nonexistent", family_tv_folder="", family_movie_folder="")
+        state = State(settings, self.sonarr, radarr, prowlarr, tr, jf, None)
+        state._poll_slow()
+        self.assertEqual(len(state._raw["missing_tv"]), 104)
+        self.m.tick(state._raw, force=True)
+        self.assertEqual(self.searches(), [{"name": "EpisodeSearch", "episodeIds": list(range(1, 105))}])
+
 
 if __name__ == "__main__":
     unittest.main()

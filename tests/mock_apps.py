@@ -591,7 +591,13 @@ def arr_handler(app):
             if app == "sonarr":
                 routes = {
                     "/api/v3/queue": {"totalRecords": len(QUEUE_TV + sim_queue("show")), "records": QUEUE_TV + sim_queue("show")},
-                    "/api/v3/wanted/missing": {"records": MISSING},
+                    "/api/v3/wanted/missing": {
+                        "totalRecords": len(MISSING),
+                        "records": MISSING[
+                            (int(qs.get("page", ["1"])[0]) - 1) * int(qs.get("pageSize", ["100"])[0]) : int(qs.get("page", ["1"])[0])
+                            * int(qs.get("pageSize", ["100"])[0])
+                        ],
+                    },
                     "/api/v3/series": SERIES,
                     "/api/v3/config/mediamanagement": {"recycleBin": "/recycle", "recycleBinCleanupDays": 7},
                     "/api/v3/calendar": CAL_TV,

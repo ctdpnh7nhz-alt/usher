@@ -38,13 +38,7 @@ class Polling:
         r = self._raw
         q = dict(pageSize=200, includeUnknownSeriesItems="false")
         r["queue_tv"] = self._try("sonarr", lambda: self.sonarr.get("queue", includeSeries="true", includeEpisode="true", **q)["records"], r["queue_tv"])
-        r["missing_tv"] = self._try(
-            "sonarr",
-            lambda: self.sonarr.get(
-                "wanted/missing", page=1, pageSize=100, sortKey="airDateUtc", sortDirection="descending", includeSeries="true", monitored="true"
-            )["records"],
-            r["missing_tv"],
-        )
+        r["missing_tv"] = self._try("sonarr", self._missing_tv, r["missing_tv"])
         r["queue_movies"] = self._try("radarr", lambda: self.radarr.get("queue", includeMovie="true", pageSize=200)["records"], r["queue_movies"])
         r["movies"] = self._try("radarr", lambda: self.radarr.get("movie"), r["movies"])
         r["series"] = self._try("sonarr", lambda: self.sonarr.get("series"), r["series"])
@@ -64,6 +58,19 @@ class Polling:
         self._poll_recycle_policy()
         r["home"] = self._try("jellyfin", self._jellyfin_home, r.get("home"))
         self._confirm_in_jellyfin()
+
+    def _missing_tv(self):
+        out, page, size = [], 1, 100
+        while True:
+            reply = self.sonarr.get(
+                "wanted/missing", page=page, pageSize=size, sortKey="airDateUtc", sortDirection="descending", includeSeries="true", monitored="true"
+            )
+            batch = reply["records"]
+            out.extend(batch)
+            total = reply.get("totalRecords")
+            if len(batch) < size or (isinstance(total, int) and len(out) >= total):
+                return out
+            page += 1
 
     def _poll_recycle_policy(self):
         """Read each app's recycle bin setting, so people are only told they can get something back when they can."""
